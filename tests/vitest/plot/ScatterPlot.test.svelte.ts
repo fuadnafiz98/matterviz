@@ -3160,29 +3160,59 @@ describe(`ScatterPlot`, () => {
     },
   )
 
-  test(`shared x hover rings each series at the hovered x and lists them in one tooltip`, async () => {
-    const plot = await mount_sized_scatter_plot({
+  // the same rising/falling pair along x, then transposed along y
+  const along = [0, 1, 2]
+  test.each([
+    {
+      mode: `x`,
       series: [
-        { x: [0, 1, 2], y: [0, 0.5, 1], label: `rising`, markers: `points` },
-        { x: [0, 1, 2], y: [1, 0.25, 0], label: `falling`, markers: `points` },
-        { x: [2], y: [0.75], label: `elsewhere`, markers: `points` },
+        { x: along, y: [0, 0.5, 1], label: `rising` },
+        { x: along, y: [1, 0.25, 0], label: `falling` },
+        { x: [2], y: [0.75], label: `elsewhere` },
       ],
       x_axis: { range: [0, 2], label: `Temperature` },
       y_axis: { range: [0, 1], label: `Fraction` },
-      hover_config: { mode: `x`, shared: true, threshold_px: 5 },
-      point_tween: { duration: 0 },
-      legend: null,
-    })
-    await move_to_marker(plot, 1)
-    // a series without a point near the hovered x gets no ring and no tooltip row
-    expect(plot.querySelectorAll(`.shared-hover-ring`)).toHaveLength(2)
-    expect(plot.querySelectorAll(`.shared-hover-guide`)).toHaveLength(1)
-    const text = plot.querySelector(`.plot-tooltip`)?.textContent ?? ``
-    expect(text).toContain(`Fraction`)
-    expect(text).toContain(`rising: 0.5`)
-    expect(text).toContain(`falling: 0.25`)
-    expect(text).not.toContain(`elsewhere`)
-  })
+    },
+    {
+      mode: `y`,
+      series: [
+        { x: [0, 0.5, 1], y: along, label: `rising` },
+        { x: [1, 0.25, 0], y: along, label: `falling` },
+        { x: [0.75], y: [2], label: `elsewhere` },
+      ],
+      x_axis: { range: [0, 1], label: `Fraction` },
+      y_axis: { range: [0, 2], label: `Temperature` },
+    },
+  ] as const)(
+    `shared $mode hover rings each series at the hovered $mode and lists them in one tooltip`,
+    async ({ mode, series, x_axis, y_axis }) => {
+      const plot = await mount_sized_scatter_plot({
+        series: series.map((srs) => ({
+          ...srs,
+          x: [...srs.x],
+          y: [...srs.y],
+          markers: `points`,
+        })),
+        x_axis: { ...x_axis, range: [...x_axis.range] },
+        y_axis: { ...y_axis, range: [...y_axis.range] },
+        hover_config: { mode, shared: true, threshold_px: 5 },
+        point_tween: { duration: 0 },
+        legend: null,
+      })
+      await move_to_marker(plot, 1)
+      // a series without a point near the hovered value gets no ring and no tooltip row
+      expect(plot.querySelectorAll(`.shared-hover-ring`)).toHaveLength(2)
+      const guide = plot.querySelector(`.shared-hover-guide`)
+      const vertical = guide?.getAttribute(`x1`) === guide?.getAttribute(`x2`)
+      expect(vertical).toBe(mode === `x`)
+      const text = plot.querySelector(`.plot-tooltip`)?.textContent ?? ``
+      expect(text).toContain(`Temperature: 1`)
+      expect(text).toContain(`Fraction`)
+      expect(text).toContain(`rising: 0.5`)
+      expect(text).toContain(`falling: 0.25`)
+      expect(text).not.toContain(`elsewhere`)
+    },
+  )
 
   test(`cancels queued pointer hover when destroyed`, async () => {
     vi.spyOn(HTMLElement.prototype, `clientWidth`, `get`).mockReturnValue(400)

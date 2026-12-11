@@ -1894,24 +1894,43 @@
   })
   let handler_props = $derived(tip_point ? construct_handler_props(tip_point) : null)
 
-  // hover_config.shared in `x` mode: each visible series' point nearest the hovered x
+  // hover_config.shared in `x` or `y` mode: the axis the pointer scrubs along
+  const shared_axis = $derived(
+    hover_config.shared && (hover_config.mode === `x` || hover_config.mode === `y`)
+      ? hover_config.mode
+      : null,
+  )
+  // Each visible series' point nearest the hovered x (or y), with its value on the other axis
   const shared_points = $derived.by(() => {
-    if (hover_config.mode !== `x` || !hover_config.shared || !handler_props) return []
-    const anchor_x = handler_props.cx
+    if (!shared_axis || !handler_props) return []
+    const anchor = shared_axis === `x` ? handler_props.cx : handler_props.cy
     return filtered_series.flatMap((series_data) => {
       const { filtered_data: points, x_direction, orig_series_idx } = series_data
       const project = series_projector(series_data)
-      const [start, end] = x_candidate_range(points, x_direction, project, anchor_x)
+      const [start, end] =
+        shared_axis === `x`
+          ? x_candidate_range(points, x_direction, project, anchor)
+          : [0, points.length]
+      const axis_px = shared_axis === `x` ? project.x_px : project.y_px
       let [nearest, nearest_distance] = [null as InternalPoint<Metadata> | null, hover_radius]
       for (let point_idx = start; point_idx < end; point_idx++) {
-        const distance = Math.abs(project.x_px(points[point_idx]) - anchor_x)
+        const distance = Math.abs(axis_px(points[point_idx]) - anchor)
         if (distance < nearest_distance || (!nearest && distance === nearest_distance)) {
           ;[nearest, nearest_distance] = [points[point_idx], distance]
         }
       }
       if (!nearest) return []
       const authored = assigned_series[orig_series_idx]
-      const y_config = authored?.y_axis === `y2` ? final_y2_axis : final_y_axis
+      const value =
+        shared_axis === `x`
+          ? format_value_or_num(
+              nearest.y,
+              (authored?.y_axis === `y2` ? final_y2_axis : final_y_axis).format,
+            )
+          : format_value_or_num(
+              nearest.x,
+              (authored?.x_axis === `x2` ? final_x2_axis : final_x_axis).format,
+            )
       const [cx, cy] = project.point(nearest)
       return [
         {
@@ -1921,7 +1940,7 @@
           label: series_text(authored?.label, orig_series_idx),
           color:
             pick_tooltip_bg(nearest, authored, color_scale_fn) ?? plot_color(orig_series_idx),
-          y_formatted: format_value_or_num(nearest.y, y_config.format),
+          value,
         },
       ]
     })
@@ -2410,13 +2429,23 @@
 
     {#if handler_props && shared_points.length}
       <g class="shared-hover" pointer-events="none">
-        <line
-          class="shared-hover-guide"
-          x1={handler_props.cx}
-          x2={handler_props.cx}
-          y1={pad.t}
-          y2={height - pad.b}
-        />
+        {#if shared_axis === `x`}
+          <line
+            class="shared-hover-guide"
+            x1={handler_props.cx}
+            x2={handler_props.cx}
+            y1={pad.t}
+            y2={height - pad.b}
+          />
+        {:else}
+          <line
+            class="shared-hover-guide"
+            x1={pad.l}
+            x2={width - pad.r}
+            y1={handler_props.cy}
+            y2={handler_props.cy}
+          />
+        {/if}
         {#each shared_points as { key, cx, cy, color } (key)}
           <circle class="shared-hover-ring" {cx} {cy} r="4.5" stroke={color} />
         {/each}
@@ -2471,17 +2500,19 @@
         {#if tooltip}
           {@render tooltip(handler_props)}
         {:else if shared_points.length}
+          {@const [along, across, along_value] =
+            shared_axis === `x`
+              ? [handler_props.x_axis, handler_props.y_axis, handler_props.x_formatted]
+              : [handler_props.y_axis, handler_props.x_axis, handler_props.y_formatted]}
           <TooltipValue
-            label={handler_props.x_axis.label || `x`}
-            value={handler_props.x_formatted}
-            unit={handler_props.x_axis.unit}
+            label={along.label || shared_axis || ``}
+            value={along_value}
+            unit={along.unit}
           />
-          {#if handler_props.y_axis.label}<br />{@html sanitize_html(
-              handler_props.y_axis.label,
-            )}{/if}
-          {#each shared_points as { key, label, color, y_formatted } (key)}
+          {#if across.label}<br />{@html sanitize_html(across.label)}{/if}
+          {#each shared_points as { key, label, color, value } (key)}
             <br /><span class="shared-hover-swatch" style:background={color}
-            ></span>{@html sanitize_html(label)}: {y_formatted}
+            ></span>{@html sanitize_html(label)}: {value}
           {/each}
         {:else}
           {#if has_multiple_series && handler_props.label}<strong
