@@ -1584,6 +1584,25 @@
     new Set(marker_series.map(({ series_data }) => series_data.orig_series_idx)),
   )
 
+  // Index range of the points that can be nearest pixel x_rel: the neighbours of x_rel (with
+  // their x ties) in an x-monotonic series, every point otherwise
+  const x_candidate_range = (
+    points: readonly InternalPoint<Metadata>[],
+    direction: number,
+    project: ReturnType<typeof series_projector>,
+    x_rel: number,
+  ): [number, number] => {
+    if (direction === 0) return [0, points.length]
+    const target_x = Number(project.x_scale.invert(x_rel))
+    const lower_idx = partition_point(points, (point) =>
+      direction > 0 ? point.x < target_x : point.x > target_x,
+    )
+    let [start, end] = [Math.max(0, lower_idx - 1), Math.min(points.length, lower_idx + 1)]
+    while (start > 0 && points[start - 1].x === points[start].x) start--
+    while (end < points.length && points[end].x === points[end - 1].x) end++
+    return [start, end]
+  }
+
   // Nearest point along one screen axis (`x` or `y` hover mode), ties broken by the other.
   // Only x-monotonic series are binary-searched; `y` mode scans every point.
   const axis_hover_candidate = (
@@ -1600,27 +1619,10 @@
       const { filtered_data: points, x_direction: direction } = series_data
       if (points.length === 0 || (markers_only && !has_marker(series_data, `points`))) continue
       const project = series_projector(series_data)
-      let [candidate_start, candidate_end] = [0, points.length]
-      if (axis === `x` && direction !== 0) {
-        const target_x = Number(project.x_scale.invert(x_rel))
-        const lower_idx = partition_point(points, (point) =>
-          direction > 0 ? point.x < target_x : point.x > target_x,
-        )
-        candidate_start = Math.max(0, lower_idx - 1)
-        candidate_end = Math.min(points.length, lower_idx + 1)
-        while (
-          candidate_start > 0 &&
-          points[candidate_start - 1].x === points[candidate_start].x
-        ) {
-          candidate_start--
-        }
-        while (
-          candidate_end < points.length &&
-          points[candidate_end].x === points[candidate_end - 1].x
-        ) {
-          candidate_end++
-        }
-      }
+      const [candidate_start, candidate_end] =
+        axis === `x`
+          ? x_candidate_range(points, direction, project, x_rel)
+          : [0, points.length]
       // Hot in `y` mode: no pair per point, cross coordinate only for points tying the best
       const [axis_px, cross_px] =
         axis === `x` ? [project.x_px, project.y_px] : [project.y_px, project.x_px]
@@ -1891,6 +1893,39 @@
     return shown && (plotted_point(shown) ?? shown)
   })
   let handler_props = $derived(tip_point ? construct_handler_props(tip_point) : null)
+
+  // hover_config.shared in `x` mode: each visible series' point nearest the hovered x
+  const shared_points = $derived.by(() => {
+    if (hover_config.mode !== `x` || !hover_config.shared || !handler_props) return []
+    const anchor_x = handler_props.cx
+    return filtered_series.flatMap((series_data) => {
+      const { filtered_data: points, x_direction, orig_series_idx } = series_data
+      const project = series_projector(series_data)
+      const [start, end] = x_candidate_range(points, x_direction, project, anchor_x)
+      let [nearest, nearest_distance] = [null as InternalPoint<Metadata> | null, hover_radius]
+      for (let point_idx = start; point_idx < end; point_idx++) {
+        const distance = Math.abs(project.x_px(points[point_idx]) - anchor_x)
+        if (distance < nearest_distance || (!nearest && distance === nearest_distance)) {
+          ;[nearest, nearest_distance] = [points[point_idx], distance]
+        }
+      }
+      if (!nearest) return []
+      const authored = assigned_series[orig_series_idx]
+      const y_config = authored?.y_axis === `y2` ? final_y2_axis : final_y_axis
+      const [cx, cy] = project.point(nearest)
+      return [
+        {
+          key: orig_series_idx,
+          cx,
+          cy,
+          label: series_text(authored?.label, orig_series_idx),
+          color:
+            pick_tooltip_bg(nearest, authored, color_scale_fn) ?? plot_color(orig_series_idx),
+          y_formatted: format_value_or_num(nearest.y, y_config.format),
+        },
+      ]
+    })
+  })
   const canvas_points_clickable = $derived(use_canvas_markers && points_interactive)
 
   const selected_keys = $derived(mark_keys(selection))
@@ -2373,6 +2408,21 @@
       {/each}
     {/if}
 
+    {#if handler_props && shared_points.length}
+      <g class="shared-hover" pointer-events="none">
+        <line
+          class="shared-hover-guide"
+          x1={handler_props.cx}
+          x2={handler_props.cx}
+          y1={pad.t}
+          y2={height - pad.b}
+        />
+        {#each shared_points as { key, cx, cy, color } (key)}
+          <circle class="shared-hover-ring" {cx} {cy} r="4.5" stroke={color} />
+        {/each}
+      </g>
+    {/if}
+
     {@render fill_regions_layer(fills_by_z[`above-all`])}
     <ReferenceLinesLayer {frame} z="above-all" />
   {/snippet}
@@ -2403,11 +2453,9 @@
     <!-- Tooltip overlay above all plot overlays (legend, colorbar) -->
     {#if handler_props && tip_point && tooltip !== false}
       {@const { point_label, series_idx } = tip_point}
-      {@const tooltip_bg_color = pick_tooltip_bg(
-        tip_point,
-        assigned_series[series_idx],
-        color_scale_fn,
-      )}
+      {@const tooltip_bg_color = shared_points.length
+        ? undefined
+        : pick_tooltip_bg(tip_point, assigned_series[series_idx], color_scale_fn)}
       <!-- avoid_cursor off: the anchor is the projected point, not the pointer -->
       <PlotTooltip
         x={handler_props.cx}
@@ -2422,6 +2470,19 @@
       >
         {#if tooltip}
           {@render tooltip(handler_props)}
+        {:else if shared_points.length}
+          <TooltipValue
+            label={handler_props.x_axis.label || `x`}
+            value={handler_props.x_formatted}
+            unit={handler_props.x_axis.unit}
+          />
+          {#if handler_props.y_axis.label}<br />{@html sanitize_html(
+              handler_props.y_axis.label,
+            )}{/if}
+          {#each shared_points as { key, label, color, y_formatted } (key)}
+            <br /><span class="shared-hover-swatch" style:background={color}
+            ></span>{@html sanitize_html(label)}: {y_formatted}
+          {/each}
         {:else}
           {#if has_multiple_series && handler_props.label}<strong
               >{@html sanitize_html(handler_props.label)}</strong
@@ -2564,5 +2625,20 @@
   }
   .current-frame-indicator:hover {
     opacity: 0.8;
+  }
+  .shared-hover-guide {
+    stroke: var(--scatter-hover-guide-color, light-dark(#999, #777));
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+  }
+  .shared-hover-ring {
+    fill: var(--scatter-hover-ring-fill, light-dark(white, #222));
+    stroke-width: 2;
+  }
+  .shared-hover-swatch {
+    display: inline-block;
+    width: 0.7em;
+    height: 0.7em;
+    margin-right: 0.4em;
   }
 </style>

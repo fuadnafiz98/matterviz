@@ -3160,6 +3160,30 @@ describe(`ScatterPlot`, () => {
     },
   )
 
+  test(`shared x hover rings each series at the hovered x and lists them in one tooltip`, async () => {
+    const plot = await mount_sized_scatter_plot({
+      series: [
+        { x: [0, 1, 2], y: [0, 0.5, 1], label: `rising`, markers: `points` },
+        { x: [0, 1, 2], y: [1, 0.25, 0], label: `falling`, markers: `points` },
+        { x: [2], y: [0.75], label: `elsewhere`, markers: `points` },
+      ],
+      x_axis: { range: [0, 2], label: `Temperature` },
+      y_axis: { range: [0, 1], label: `Fraction` },
+      hover_config: { mode: `x`, shared: true, threshold_px: 5 },
+      point_tween: { duration: 0 },
+      legend: null,
+    })
+    await move_to_marker(plot, 1)
+    // a series without a point near the hovered x gets no ring and no tooltip row
+    expect(plot.querySelectorAll(`.shared-hover-ring`)).toHaveLength(2)
+    expect(plot.querySelectorAll(`.shared-hover-guide`)).toHaveLength(1)
+    const text = plot.querySelector(`.plot-tooltip`)?.textContent ?? ``
+    expect(text).toContain(`Fraction`)
+    expect(text).toContain(`rising: 0.5`)
+    expect(text).toContain(`falling: 0.25`)
+    expect(text).not.toContain(`elsewhere`)
+  })
+
   test(`cancels queued pointer hover when destroyed`, async () => {
     vi.spyOn(HTMLElement.prototype, `clientWidth`, `get`).mockReturnValue(400)
     vi.spyOn(HTMLElement.prototype, `clientHeight`, `get`).mockReturnValue(300)
