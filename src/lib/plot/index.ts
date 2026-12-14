@@ -30,6 +30,7 @@ export {
   PlotLegend,
   PlotTooltip,
   PopoverSelect,
+  SharedHoverTooltip,
 } from './core/components/index.ts'
 // Types every chart takes as props: series, axes, ticks, scales, styles, handlers,
 // reference lines, fills and 3D variants.
@@ -169,7 +170,12 @@ export type HistogramOptions = PlotElementOptions &
   >
 
 export { create_axis_loader } from './core/axis-utils.ts'
-export { pareto_staircase, running_best_line } from './core/frontier.ts'
+export {
+  pareto_indices,
+  pareto_staircase,
+  running_best_indices,
+  running_best_line,
+} from './core/frontier.ts'
 export {
   create_collapsible_legend,
   type CollapsibleLegend,
